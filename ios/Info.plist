@@ -3,10 +3,10 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>CFBundleDisplayName</key><string>Hotline Miami</string>
-    <key>CFBundleName</key><string>Hotline Miami</string>
-    <key>CFBundleExecutable</key><string>HotlineMiami</string>
-    <key>CFBundleIdentifier</key><string>io.github.aadesousa.hotlinemiami-ios</string>
+    <key>CFBundleDisplayName</key><string>HM Player</string>
+    <key>CFBundleName</key><string>HM Player</string>
+    <key>CFBundleExecutable</key><string>HMPlayer</string>
+    <key>CFBundleIdentifier</key><string>io.github.aadesousa.hmplayer</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1</string>

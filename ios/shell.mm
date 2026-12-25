@@ -46,7 +46,7 @@ static NSString* Documents() {
 }
 
 static NSString* LogPath() {
-    return [Documents() stringByAppendingPathComponent:@"hotline-miami.log"];
+    return [Documents() stringByAppendingPathComponent:@"hm-player.log"];
 }
 
 #pragma mark - OpenGL ES, on the game's thread
@@ -414,15 +414,15 @@ static void* GameThread(void*) {
 - (void)check {
     _exe = FindGame(Documents(), 2);
     if (_exe) {
-        _title.text = @"Hotline Miami";
+        _title.text = @"HM Player";
         _text.text = nil;
         [_button setTitle:@"Play" forState:UIControlStateNormal];
     } else {
         _title.text = @"Copy the game to this device";
-        _text.text = @"This app needs your own Steam copy of Hotline Miami.\n"
+        _text.text = @"Unofficial. Needs your own Steam copy of Hotline Miami; no game files are included.\n"
                       "1. On the computer, open Steam's folder steamapps/common.\n"
                       "2. Copy the whole hotline_miami folder (with HotlineMiami_Original.exe) into this app: in iTunes or "
-                      "Finder under File Sharing, or in the Files app under On My iPhone > Hotline Miami.\n"
+                      "Finder under File Sharing, or in the Files app under On My iPhone > HM Player.\n"
                       "3. When everything is copied, choose Check again.";
         [_button setTitle:@"Check again" forState:UIControlStateNormal];
     }
@@ -486,7 +486,7 @@ static void* GameThread(void*) {
     _note.hidden = YES;
     _title.text = @"The game stopped";
     _text.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
-    _text.text = [@"Close the app and open it again. The full log is hotline-miami.log in the app's folder.\n\n"
+    _text.text = [@"Close the app and open it again. The full log is hm-player.log in the app's folder.\n\n"
         stringByAppendingString:LogTail()];
     _text.hidden = NO;
     _button.hidden = _vibrationRow.hidden = _status.hidden = YES;

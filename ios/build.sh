@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 export IPHONEOS_DEPLOYMENT_TARGET=17.0
-app=$root/out/Payload/HotlineMiami.app
+app=$root/out/Payload/HMPlayer.app
 rm -rf out
 mkdir -p "$app" out/obj
 
@@ -21,7 +21,7 @@ cd "$root"
 lib=${CARGO_TARGET_DIR:-engine/src/OpenGMK/target}/aarch64-apple-ios/release/libgm8emulator.a
 
 xcrun --sdk iphoneos clang++ -target arm64-apple-ios$IPHONEOS_DEPLOYMENT_TARGET -isysroot "$sdk" \
-    out/obj/shell.o "$lib" -o "$app/HotlineMiami" -Wl,-dead_strip \
+    out/obj/shell.o "$lib" -o "$app/HMPlayer" -Wl,-dead_strip \
     -framework UIKit -framework Foundation -framework CoreFoundation -framework CoreGraphics -framework QuartzCore \
     -framework OpenGLES -framework AVFAudio -framework AudioToolbox -framework GameController \
     -framework CoreHaptics -framework Security -lc++
@@ -29,14 +29,14 @@ xcrun --sdk iphoneos clang++ -target arm64-apple-ios$IPHONEOS_DEPLOYMENT_TARGET 
 cp ios/icons/*.png "$app/"
 plutil -convert binary1 -o "$app/Info.plist" ios/Info.plist
 printf 'APPL????' > "$app/PkgInfo"
-dsymutil "$app/HotlineMiami" -o out/HotlineMiami.dSYM
+dsymutil "$app/HMPlayer" -o out/HMPlayer.dSYM
 # Function names stay in, so that a backtrace in the game's log can be read.
-strip -S "$app/HotlineMiami"
-codesign --remove-signature "$app/HotlineMiami" 2>/dev/null || true
-chmod 755 "$app/HotlineMiami"
+strip -S "$app/HMPlayer"
+codesign --remove-signature "$app/HMPlayer" 2>/dev/null || true
+chmod 755 "$app/HMPlayer"
 
-file "$app/HotlineMiami"
-xcrun vtool -show-build "$app/HotlineMiami"
-otool -L "$app/HotlineMiami"
+file "$app/HMPlayer"
+xcrun vtool -show-build "$app/HMPlayer"
+otool -L "$app/HMPlayer"
 (cd out && zip -qry -9 hm-unsigned.ipa Payload)
 ls -lh out/hm-unsigned.ipa
