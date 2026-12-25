@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Reloaded OpenGMK · navegador</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: radial-gradient(circle at 50% 0%, #1d1e21 0%, #09090a 70%);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: #f7f8fa;
+  }
+  #stage {
+    position: fixed; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+  }
+  canvas {
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    width: 100%; height: 100%;
+    object-fit: contain;
+    outline: none;
+    touch-action: none;
+  }
+  #hud {
+    position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 10px;
+    padding: 8px 14px; border-radius: 999px;
+    background: #121315cc; border: 1px solid #ffffff1a;
+    backdrop-filter: blur(12px);
+    font-size: 13px; color: #c9ccd2;
+    transition: opacity .4s ease;
+    pointer-events: none;
+  }
+  #hud.hidden { opacity: 0; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #f0b429; }
+  .dot.on { background: #4ade80; box-shadow: 0 0 8px #4ade8088; }
+  #overlay {
+    position: fixed; inset: 0; display: grid; place-items: center;
+    background: #050506ee; z-index: 10; text-align: center; padding: 24px;
+    transition: opacity .3s ease;
+  }
+  #overlay.gone { opacity: 0; pointer-events: none; }
+  #overlay h1 { font-size: 22px; margin: 0 0 8px; font-weight: 700; }
+  #overlay p { margin: 0; color: #9aa0aa; max-width: 420px; line-height: 1.5; }
+  #overlay button {
+    margin-top: 20px; padding: 12px 22px; border-radius: 14px; border: 0;
+    background: #5865F2; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer;
+  }
+  #overlay button:hover { background: #4752c4; }
+  #touch {
+    position: fixed; inset: auto 0 0 0; height: 42%; display: none;
+    justify-content: space-between; padding: 16px; pointer-events: none;
+  }
+  #touch .pad { display: grid; grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(3, 56px); gap: 6px; pointer-events: auto; }
+  #touch .btn {
+    display: grid; place-items: center; border-radius: 14px;
+    background: #ffffff14; border: 1px solid #ffffff22; color: #fff;
+    font-size: 18px; user-select: none; -webkit-user-select: none;
+    pointer-events: auto;
+  }
+  #touch .btn:active { background: #5865F2aa; }
+  body.touch #touch { display: flex; }
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="screen" width="320" height="180" tabindex="0"></canvas></div>
+
+<div id="hud"><span class="dot" id="dot"></span><span id="status">Conectando…</span><span id="audio-badge" style="color:#4ade80"></span></div>
+
+<div id="overlay">
+  <div>
+    <h1>Reloaded OpenGMK</h1>
+    <p>El juego se está ejecutando en el PC. Pulsa para tomar el control desde aquí y usar el teclado.</p>
+    <button id="play">Jugar aquí</button>
+  </div>
+</div>
+
+<div id="touch">
+  <div class="pad">
+    <div></div><div class="btn" data-key="38">▲</div><div></div>
+    <div class="btn" data-key="37">◀</div><div></div><div class="btn" data-key="39">▶</div>
+    <div></div><div class="btn" data-key="40">▼</div><div></div>
+  </div>
+  <div class="pad" style="grid-template-columns: repeat(2, 64px); grid-template-rows: repeat(2, 64px);">
+    <div class="btn" data-key="90" style="grid-column: 2; grid-row: 1;">Z</div>
+    <div class="btn" data-key="88" style="grid-column: 1; grid-row: 2;">X</div>
+    <div class="btn" data-key="13" style="grid-column: 2; grid-row: 2;">↵</div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('screen');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  const overlay = document.getElementById('overlay');
+  const hud = document.getElementById('hud');
+  const dot = document.getElementById('dot');
+  const status = document.getElementById('status');
+  const audioBadge = document.getElementById('audio-badge');
+
+  const W = 320, H = 180;
+  canvas.width = W;
+  canvas.height = H;
+  const image = ctx.createImageData(W, H);
+
+  let socket = null;
+  let audioSocket = null;
+  let audioContext = null;
+  let audioChannels = 2;
+  let audioRate = 48000;
+  let nextPlayTime = 0;
+  let audioAnnounced = false;
+  let started = false;
+
+  const KEYMAP = {
+    ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39,
+    Enter: 13, Escape: 27, Backspace: 8, ' ': 32,
+    ShiftLeft: 16, ShiftRight: 16, ControlLeft: 17, ControlRight: 17,
+    KeyZ: 90, KeyX: 88, KeyC: 67, KeyA: 65, KeyS: 83, KeyD: 68, KeyW: 87,
+    KeyQ: 81, KeyE: 69, KeyF: 70, KeyV: 86,
+    Digit1: 49, Digit2: 50, Digit3: 51, Digit4: 52, Digit5: 53,
+  };
+
+  // ---------------------------------------------------------------- audio
+
+  // El AudioContext SOLO puede crearse dentro de un gesto del usuario. Por eso el botón "Jugar
+  // aquí" no es decorativo: sin él, el navegador deja el audio suspendido y no suena nada.
+  function unlockAudio() {
+    try {
+      if (!audioContext) {
+        audioContext = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: audioRate });
+        nextPlayTime = 0;
+        audioContext.onstatechange = () => {
+          if (audioContext.state !== 'running' && audioAnnounced) {
+            audioAnnounced = false;
+            if (audioBadge) audioBadge.textContent = '';
+          }
+        };
+      }
+      if (audioContext.state === 'suspended') audioContext.resume();
+    } catch (error) {
+      console.error('AudioContext', error);
+    }
+    return audioContext;
+  }
+
+  function playBlock(bytes) {
+    if (!audioContext) return;
+    if (audioContext.state !== 'running') {
+      // Un gesto anterior lo creó pero sigue suspendido: se reintenta reanudar sin bloquear.
+      audioContext.resume();
+      return;
+    }
+    const samples = new Int16Array(bytes);
+    if (samples.length === 0) return;
+    const frames = Math.floor(samples.length / audioChannels);
+    if (frames === 0) return;
+
+    const buffer = audioContext.createBuffer(audioChannels, frames, audioRate);
+    for (let channel = 0; channel < audioChannels; channel++) {
+      const target = buffer.getChannelData(channel);
+      for (let i = 0; i < frames; i++) {
+        target[i] = samples[i * audioChannels + channel] / 32768;
+      }
+    }
+    const source = audioContext.createBufferSource();
+    source.buffer = buffer;
+    source.connect(audioContext.destination);
+
+    // Encadenar en el reloj del AudioContext. Si nos quedamos atrás (pestaña oculta), se recoloca
+    // en vez de acumular un retraso que crecería sin fin.
+    const now = audioContext.currentTime;
+    if (nextPlayTime < now) nextPlayTime = now + 0.05;
+    source.start(nextPlayTime);
+    nextPlayTime += buffer.duration;
+
+    if (!audioAnnounced) {
+      audioAnnounced = true;
+      if (audioSocket && audioSocket.readyState === WebSocket.OPEN) audioSocket.send('playing');
+      if (audioBadge) audioBadge.textContent = '🔊 este dispositivo';
+    }
+  }
+
+  function connectAudio() {
+    if (audioSocket) return;
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    audioSocket = new WebSocket(`${proto}://${location.host}/audio`);
+    audioSocket.binaryType = 'arraybuffer';
+    audioSocket.onmessage = (event) => {
+      if (typeof event.data === 'string') {
+        const [channels, rate] = event.data.split(':').map(Number);
+        audioChannels = channels || 2;
+        audioRate = rate || 48000;
+        return;
+      }
+      if (event.data instanceof ArrayBuffer) playBlock(event.data);
+    };
+    audioSocket.onclose = () => {
+      audioSocket = null;
+      setTimeout(() => { if (started) connectAudio(); }, 1500);
+    };
+    audioSocket.onerror = () => {};
+  }
+
+  // ---------------------------------------------------------------- vídeo
+
+  function connect() {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    socket = new WebSocket(`${proto}://${location.host}/ws`);
+    socket.binaryType = 'arraybuffer';
+    socket.onopen = () => {
+      status.textContent = 'Conectado · el juego corre en el PC';
+      dot.classList.add('on');
+      setTimeout(() => hud.classList.add('hidden'), 4000);
+    };
+    socket.onclose = () => {
+      status.textContent = 'Desconectado · reintentando…';
+      dot.classList.remove('on');
+      hud.classList.remove('hidden');
+      socket = null;
+      setTimeout(connect, 1500);
+    };
+    socket.onerror = () => {};
+    socket.onmessage = (event) => {
+      if (!(event.data instanceof ArrayBuffer)) return;
+      const bytes = new Uint8ClampedArray(event.data);
+      if (bytes.length !== W * H * 4) return;
+      image.data.set(bytes);
+      ctx.putImageData(image, 0, 0);
+    };
+  }
+
+  function send(key, pressed) {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    socket.send(new Uint8Array([key, pressed ? 1 : 0]));
+  }
+
+  // El overlay NO se cierra solo al llegar el vídeo: tiene que cerrarlo el usuario, porque ese
+  // clic es lo que desbloquea el audio. Se ve el juego detrás mientras tanto.
+  function start() {
+    if (started) {
+      unlockAudio();
+      return;
+    }
+    started = true;
+    unlockAudio();
+    overlay.classList.add('gone');
+    canvas.focus();
+    connectAudio();
+    connect();
+  }
+
+  document.getElementById('play').addEventListener('click', start);
+  overlay.addEventListener('click', start);
+  canvas.addEventListener('click', () => { start(); canvas.focus(); });
+  document.addEventListener('pointerdown', () => { if (started) unlockAudio(); });
+  document.addEventListener('keydown', (event) => {
+    if (started) unlockAudio();
+    const key = KEYMAP[event.code];
+    if (key === undefined) return;
+    event.preventDefault();
+    if (!started) start();
+    send(key, true);
+  });
+  window.addEventListener('keyup', (event) => {
+    const key = KEYMAP[event.code];
+    if (key === undefined) return;
+    event.preventDefault();
+    send(key, false);
+  });
+  window.addEventListener('blur', () => {
+    Object.values(new Set(Object.values(KEYMAP))).forEach((key) => send(key, false));
+  });
+  document.addEventListener('visibilitychange', () => {
+    // Al volver a la pestaña, el navegador puede haber suspendido el audio: se reanuda.
+    if (!document.hidden && audioContext && audioContext.state === 'suspended') audioContext.resume();
+  });
+
+  if (matchMedia('(pointer: coarse)').matches) document.body.classList.add('touch');
+  document.querySelectorAll('#touch .btn').forEach((button) => {
+    const key = Number(button.dataset.key);
+    const press = (event) => { event.preventDefault(); start(); send(key, true); };
+    const release = (event) => { event.preventDefault(); send(key, false); };
+    button.addEventListener('pointerdown', press);
+    button.addEventListener('pointerup', release);
+    button.addEventListener('pointercancel', release);
+    button.addEventListener('pointerleave', release);
+  });
+
+  // El vídeo arranca solo; el audio espera al gesto.
+  connect();
+  status.textContent = 'Pulsa «Jugar aquí» para activar el sonido';
+})();
+</script>
+</body>
+</html>

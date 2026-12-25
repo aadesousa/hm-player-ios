@@ -1,0 +1,8 @@
+target/
+*.exe
+*.wad
+*.ogg
+*.dll
+*.ipa
+/game/
+out/

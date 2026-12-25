@@ -1,0 +1,39 @@
+# Manual start only. Takes the newest main when it starts, not when it was queued, so waiting for a Mac costs nothing.
+name: iOS IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/src/OpenGMK/target
+          key: rust-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rust-
+      - name: Build
+        run: git log --oneline -1; ci/build.sh
+      - uses: actions/cache/save@v6
+        if: always()
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            engine/src/OpenGMK/target
+          key: rust-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hm-unsigned-ipa
+          path: out/hm-unsigned.ipa
+          if-no-files-found: warn
+          retention-days: 3
+          compression-level: 0
