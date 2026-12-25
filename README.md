@@ -87,8 +87,10 @@ You need a Mac with Xcode and [Rust](https://rustup.rs).
     cd hm-player-ios
     ios/build.sh
 
-This makes `out/hm-unsigned.ipa`. The app can also be built with this repository's GitHub Actions workflow, which is how
-the released IPA was made.
+This makes `out/hm-unsigned.ipa`. The app can also be built with this repository's GitHub Actions workflow.
+
+The IPA of version 0.1 was built from the same code just before the app was renamed. Its name, app ID and the matching
+texts were then changed in the finished file, to match this source.
 
 ## Licence and credits
 
