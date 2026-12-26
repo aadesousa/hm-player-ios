@@ -38,6 +38,8 @@ The game's own Xbox controller layout is used. To see it, open **Options > Contr
 - **Pause:** the Back button (View on Xbox, the small button on the left). It isn't Start.
 - **Restart after dying:** the button the game shows on screen
 - **Vibration:** the phone vibrates in place of the controller. You can turn it off on HM Player's first screen.
+- **Skip intro videos:** a switch on HM Player's first screen, on by default. With it on, the two logos before the
+  game's menu are not shown. The game itself only shows them on its first start.
 
 ## What works
 
@@ -51,7 +53,9 @@ code and the app's earlier name.
 - Dying and restarting, the pause menu, the options, and Continue after closing the game
 - 19 minutes of play across 17 levels without a crash
 
-**Not tested:** finishing the second chapter or anything after it. Other iPhones, iPads and controllers.
+**Not tested:** finishing the second chapter or anything after it. Other iPhones, iPads and controllers. What is new in
+version 0.2 (the controller is read on every frame, a trigger that reports itself held is corrected, the *Skip intro videos*
+switch) has not been tried on an iPhone yet.
 
 **Known problem:** if you go back to an earlier floor, die there, restart and return, that floor can lose its tiles and
 blood. You can keep playing.

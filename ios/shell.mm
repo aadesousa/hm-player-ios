@@ -40,6 +40,7 @@ enum : uint16_t {
 };
 
 static NSString* const kVibrationKey = @"vibration";
+static NSString* const kSkipIntroKey = @"skipIntro";     // the two logos before the game's menu
 
 static NSString* Documents() {
     return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
@@ -121,12 +122,45 @@ static GCController* CurrentController() {
     return nil;
 }
 
+// What the game gets of a trigger: its travel above its rest. The rest is the lowest value it had since this controller
+// came: some report half way, or a held trigger, until they are first moved, and the game would see it held all the
+// time. An ordinary trigger has been at 0 from the start, and nothing changes.
+static uint8_t FromRest(float value, float& rest, bool fresh) {
+    value = std::clamp(value, 0.0f, 1.0f);
+    if (fresh || value < rest) rest = value;
+    return rest >= 1 ? 0 : (uint8_t)std::lround((value - rest) / (1 - rest) * 255);
+}
+
+// The controller as it is and as the game gets it: when a button or trigger changes, and now and then.
+static void LogPad(GCExtendedGamepad* g, uint16_t buttons, uint8_t lt, uint8_t rt, uint32_t serial) {
+    static uint32_t before = ~0u;
+    static CFTimeInterval next = 0;
+    static int lines = 0, timed = 0;
+    const uint32_t now = (uint32_t)buttons << 4 | (g.leftTrigger.value > 0.2f) | (g.rightTrigger.value > 0.2f) << 1 |
+                         (lt > 50) << 2 | (rt > 50) << 3;
+    const bool due = CACurrentMediaTime() >= next && timed < 60;
+    if (!(now != before && lines < 400) && !due) return;
+    if (now != before) lines++; else timed++;
+    before = now;
+    next = CACurrentMediaTime() + 10;
+    fprintf(stderr, "[pad] %u: left %.2f %.2f, right %.2f %.2f, triggers %.3f %.3f, to the game %d %d, buttons %04x\n", serial,
+            g.leftThumbstick.xAxis.value, g.leftThumbstick.yAxis.value, g.rightThumbstick.xAxis.value,
+            g.rightThumbstick.yAxis.value, g.leftTrigger.value, g.rightTrigger.value, lt, rt, buttons);
+}
+
 // Sends the controller's state to the game; without a controller, everything is released. Returns the buttons.
 // Xbox, PlayStation and MFi controllers all come as an extended gamepad, with the buttons by position.
-static uint16_t SendPad() {
-    GCExtendedGamepad* g = CurrentController().extendedGamepad;
-    if (!g) {
-        hm_set_pad(false, 0, 0, 0, 0, 0, 0, 0);
+// Away from the game (active false) everything is released too: iOS does not say what is let go of meanwhile.
+static uint16_t SendPad(bool active) {
+    GCController* controller = CurrentController();
+    GCExtendedGamepad* g = controller.extendedGamepad;
+    static __weak GCController* last;
+    static uint32_t serial = 0;
+    static bool fresh = true;              // no reading of this controller yet
+    static float rest[2];
+    if (controller != last) last = controller, serial++, fresh = true;
+    if (!g || !active) {
+        hm_set_pad(g != nil, 0, 0, 0, 0, 0, 0, 0);
         return 0;
     }
     uint16_t buttons = 0;
@@ -138,12 +172,15 @@ static uint16_t SendPad() {
     // Back is what pauses the game, so a controller with only a menu button gets that; the game takes A for Start.
     add(g.buttonMenu, g.buttonOptions ? kStart : kBack);
     add(g.buttonOptions, kBack);
+    const uint8_t lt = FromRest(g.leftTrigger.value, rest[0], fresh), rt = FromRest(g.rightTrigger.value, rest[1], fresh);
+    fresh = false;
     // The game's menus and walking only read the left stick, so the direction pad moves it as well.
     const float dx = g.dpad.xAxis.value, dy = g.dpad.yAxis.value;
     const bool dpad = dx != 0 || dy != 0;
-    hm_set_pad(true, buttons, (uint8_t)std::lround(g.leftTrigger.value * 255), (uint8_t)std::lround(g.rightTrigger.value * 255),
+    hm_set_pad(true, buttons, lt, rt,
                Axis(dpad ? dx : g.leftThumbstick.xAxis.value), Axis(dpad ? dy : g.leftThumbstick.yAxis.value),
                Axis(g.rightThumbstick.xAxis.value), Axis(g.rightThumbstick.yAxis.value));
+    LogPad(g, buttons, lt, rt, serial);
     return buttons;
 }
 
@@ -289,10 +326,12 @@ static void* GameThread(void*) {
     UILabel* _title;
     UILabel* _text;
     UIButton* _button;                     // Play, or Check again
+    UIStackView* _skipRow;                 // Skip intro videos
+    UISwitch* _skipSwitch;
     UIStackView* _vibrationRow;
     UISwitch* _vibrationSwitch;
     UILabel* _status;
-    int _selected;                         // with the pad: 0 the button, 1 the vibration switch
+    int _selected;                         // with the pad: 0 the button, 1 skip intro videos, 2 the vibration switch
     NSString* _exe;
     UILabel* _note;
     GCController* _controller;
@@ -339,24 +378,30 @@ static void* GameThread(void*) {
     _button.layer.cornerRadius = 10;
     [_button.heightAnchor constraintEqualToConstant:48].active = YES;
     [_button addTarget:self action:@selector(pressButton) forControlEvents:UIControlEventTouchUpInside];
-    UILabel* vibration = [[UILabel alloc] init];
-    vibration.text = @"Vibration";
-    vibration.font = [UIFont systemFontOfSize:18];
-    vibration.textColor = UIColor.whiteColor;
-    _vibrationSwitch = [[UISwitch alloc] init];
-    _vibrationSwitch.on = [NSUserDefaults.standardUserDefaults boolForKey:kVibrationKey];
-    [_vibrationSwitch addTarget:self action:@selector(vibrationChanged) forControlEvents:UIControlEventValueChanged];
-    _vibrationRow = [[UIStackView alloc] initWithArrangedSubviews:@[ vibration, _vibrationSwitch ]];
-    _vibrationRow.alignment = UIStackViewAlignmentCenter;
-    _vibrationRow.layoutMargins = UIEdgeInsetsMake(8, 14, 8, 14);
-    _vibrationRow.layoutMarginsRelativeArrangement = YES;
-    _vibrationRow.layer.cornerRadius = 10;
+    // A row with a name on the left and a switch on the right.
+    const auto row = [self](NSString* name, NSString* key, SEL changed, UISwitch* __strong* control) {
+        UILabel* label = [[UILabel alloc] init];
+        label.text = name;
+        label.font = [UIFont systemFontOfSize:18];
+        label.textColor = UIColor.whiteColor;
+        *control = [[UISwitch alloc] init];
+        (*control).on = [NSUserDefaults.standardUserDefaults boolForKey:key];
+        [*control addTarget:self action:changed forControlEvents:UIControlEventValueChanged];
+        UIStackView* r = [[UIStackView alloc] initWithArrangedSubviews:@[ label, *control ]];
+        r.alignment = UIStackViewAlignmentCenter;
+        r.layoutMargins = UIEdgeInsetsMake(8, 14, 8, 14);
+        r.layoutMarginsRelativeArrangement = YES;
+        r.layer.cornerRadius = 10;
+        return r;
+    };
+    _skipRow = row(@"Skip intro videos", kSkipIntroKey, @selector(skipChanged), &_skipSwitch);
+    _vibrationRow = row(@"Vibration", kVibrationKey, @selector(vibrationChanged), &_vibrationSwitch);
     _vibrationRow.hidden = !CHHapticEngine.capabilitiesForHardware.supportsHaptics;
     _status = [[UILabel alloc] init];
     _status.font = [UIFont systemFontOfSize:15];
     _status.textColor = [UIColor colorWithWhite:0.7 alpha:1];
     _status.textAlignment = NSTextAlignmentCenter;
-    _menu = [[UIStackView alloc] initWithArrangedSubviews:@[ _title, _text, _button, _vibrationRow, _status ]];
+    _menu = [[UIStackView alloc] initWithArrangedSubviews:@[ _title, _text, _button, _skipRow, _vibrationRow, _status ]];
     _menu.axis = UILayoutConstraintAxisVertical;
     _menu.spacing = 14;
     _menu.translatesAutoresizingMaskIntoConstraints = NO;
@@ -393,7 +438,7 @@ static void* GameThread(void*) {
     [self check];
     [self controllersChanged];
     CADisplayLink* link = [CADisplayLink displayLinkWithTarget:self selector:@selector(rumble)];
-    link.preferredFrameRateRange = CAFrameRateRangeMake(20, 60, 30);
+    link.preferredFrameRateRange = CAFrameRateRangeMake(60, 60, 60);
     [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
 
@@ -434,7 +479,8 @@ static void* GameThread(void*) {
     const auto colour = [](bool selected) { return [UIColor colorWithWhite:1 alpha:selected ? 0.22 : 0.07]; };
     const bool pad = _controller != nil;   // without a controller there is nothing to select with
     _button.backgroundColor = colour(!pad || _selected == 0);
-    _vibrationRow.backgroundColor = colour(pad && _selected == 1);
+    _skipRow.backgroundColor = colour(pad && _selected == 1);
+    _vibrationRow.backgroundColor = colour(pad && _selected == 2);
 }
 
 - (void)pressButton {
@@ -444,6 +490,23 @@ static void* GameThread(void*) {
         return;
     }
     if (_pixels.width > 0) [self startGame];
+}
+
+- (void)skipChanged {
+    const BOOL on = _skipSwitch.on;
+    [NSUserDefaults.standardUserDefaults setBool:on forKey:kSkipIntroKey];
+    fprintf(stderr, "[intro] skip %s\n", on ? "on" : "off");
+}
+
+// The game shows its two logos when there is no file called "skip" in its folder, and then makes that file itself.
+// So with the switch on the file is made before the first start, and with it off the file is taken away each time.
+- (void)applySkip {
+    NSString* file = [_exe.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"skip"];
+    NSFileManager* fm = NSFileManager.defaultManager;
+    const BOOL on = _skipSwitch.on;
+    const BOOL done = on ? [fm fileExistsAtPath:file] || [fm createFileAtPath:file contents:NSData.data attributes:nil]
+                         : ![fm fileExistsAtPath:file] || [fm removeItemAtPath:file error:nil];
+    fprintf(stderr, "[intro] skip %s%s\n", on ? "on" : "off", done ? "" : ", but the game's folder could not be changed");
 }
 
 - (void)vibrationChanged {
@@ -463,6 +526,7 @@ static void* GameThread(void*) {
     _started = true;
     if (_vibrationSwitch.on) [_vibration prepare];
     [self updatePause];
+    [self applySkip];
     g_exe = _exe.fileSystemRepresentation;
     fprintf(stderr, "starting %s at %.0fx%.0f\n", g_exe.c_str(), _pixels.width, _pixels.height);
     pthread_attr_t attr;
@@ -489,23 +553,26 @@ static void* GameThread(void*) {
     _text.text = [@"Close the app and open it again. The full log is hm-player.log in the app's folder.\n\n"
         stringByAppendingString:LogTail()];
     _text.hidden = NO;
-    _button.hidden = _vibrationRow.hidden = _status.hidden = YES;
+    _button.hidden = _skipRow.hidden = _vibrationRow.hidden = _status.hidden = YES;
     _menu.hidden = NO;
 }
 
 - (void)padChanged {
     const uint16_t before = _buttons;
-    _buttons = SendPad();
+    _buttons = SendPad(_active);
     if (_started) return;
     // The start screen: up and down select, A chooses, Start (or a lone menu button) is the main button.
     const uint16_t pressed = _buttons & ~before;
-    if (pressed & (kUp | kDown)) _selected = !_vibrationRow.hidden && (pressed & kDown) ? 1 : 0;
+    const int last = _vibrationRow.hidden ? 1 : 2;
+    if (pressed & kDown) _selected = std::min(_selected + 1, last);
+    if (pressed & kUp) _selected = std::max(_selected - 1, 0);
     [self showSelection];
     if ((pressed & (kStart | kBack)) || ((pressed & kA) && _selected == 0)) {
         [self pressButton];
-    } else if ((pressed & kA) || (_selected == 1 && (pressed & (kLeft | kRight)))) {
-        [_vibrationSwitch setOn:!_vibrationSwitch.on animated:YES];
-        [self vibrationChanged];
+    } else if (_selected != 0 && (pressed & (kA | kLeft | kRight))) {
+        UISwitch* s = _selected == 1 ? _skipSwitch : _vibrationSwitch;
+        [s setOn:!s.on animated:YES];
+        if (_selected == 1) [self skipChanged]; else [self vibrationChanged];
     }
 }
 
@@ -540,9 +607,10 @@ static void* GameThread(void*) {
     [self padChanged];                     // releases everything that was held when a controller goes away
 }
 
-// Runs 30 times a second and follows what the game last asked of the pad's motors.
+// Runs 60 times a second: reads the controller, and follows what the game last asked of the pad's motors.
 - (void)rumble {
     if (!_started || _ended) return;
+    if (_active) _buttons = SendPad(true);  // also here: not only when iOS says that something changed
     uint16_t low = 0, high = 0;
     if (_active && _controller && _vibrationSwitch.on) hm_get_rumble(&low, &high);
     [_vibration setLow:low / 65535.0f high:high / 65535.0f];
@@ -558,7 +626,10 @@ static void* GameThread(void*) {
     _active = active;
     if (!active) [_vibration stop];
     [self updatePause];
-    if (!active) return;
+    if (!active) {
+        [self padChanged];                 // releases everything
+        return;
+    }
     if (!_started) [self check];           // the game may have been copied in the meantime
     if (_started && !_ended && _vibrationSwitch.on) [_vibration prepare];
     [self padChanged];
@@ -594,7 +665,7 @@ static void* GameThread(void*) {
 @implementation AppDelegate
 - (BOOL)application:(UIApplication*)app didFinishLaunchingWithOptions:(NSDictionary*)options {
     app.idleTimerDisabled = YES;
-    [NSUserDefaults.standardUserDefaults registerDefaults:@{kVibrationKey : @YES}];
+    [NSUserDefaults.standardUserDefaults registerDefaults:@{kVibrationKey : @YES, kSkipIntroKey : @YES}];
     // Playback: sound also with the ring switch on silent.
     NSError* error = nil;
     AVAudioSession* audio = AVAudioSession.sharedInstance;
