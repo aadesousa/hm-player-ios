@@ -54,8 +54,9 @@ code and the app's earlier name.
 - 19 minutes of play across 17 levels without a crash
 
 **Not tested:** finishing the second chapter or anything after it. Other iPhones, iPads and controllers. What is new in
-version 0.2 (the controller is read on every frame, a trigger that reports itself held is corrected, the *Skip intro videos*
-switch) has not been tried on an iPhone yet.
+versions 0.2 and 0.3 (the controller is read on every frame, on the start screen too, where the left stick now works
+as well as the d-pad; a trigger that reports itself held is corrected; the *Skip intro videos* switch) has not been
+tried on an iPhone yet.
 
 **Known problem:** if you go back to an earlier floor, die there, restart and return, that floor can lose its tiles and
 blood. You can keep playing.

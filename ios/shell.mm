@@ -22,6 +22,8 @@
 #include <string>
 #include <unistd.h>
 
+#include "start_menu.h"
+
 // The engine (gm8emulator/src/ios_main.rs and pad.rs).
 extern "C" {
 int32_t hm_start(const char* exe);
@@ -148,12 +150,45 @@ static void LogPad(GCExtendedGamepad* g, uint16_t buttons, uint8_t lt, uint8_t r
             g.rightThumbstick.yAxis.value, g.leftTrigger.value, g.rightTrigger.value, lt, rt, buttons);
 }
 
+// What the start screen reads, and the d-pad for the game: the d-pad's buttons and its axes, the left stick, A and
+// the menu buttons.
+static start_menu::Raw ReadRaw(GCExtendedGamepad* g) {
+    start_menu::Raw r;
+    if (!g) return r;
+    GCControllerDirectionPad* d = g.dpad;
+    r.up = d.up.isPressed, r.down = d.down.isPressed, r.left = d.left.isPressed, r.right = d.right.isPressed;
+    r.dpad_x = d.xAxis.value, r.dpad_y = d.yAxis.value;
+    r.stick_x = g.leftThumbstick.xAxis.value, r.stick_y = g.leftThumbstick.yAxis.value;
+    r.a = g.buttonA.isPressed, r.start = g.buttonMenu.isPressed, r.back = g.buttonOptions.isPressed;
+    return r;
+}
+
+// How often iOS said that something on the controller changed. Only counted, for the log: nothing depends on it.
+static int g_change_calls = 0;
+
+// Writes every change of the d-pad as read, with what iOS reported meanwhile: a direction that is pressed and shows
+// no line here never reached the app.
+static void LogDpad(const start_menu::Raw& r, const char* where) {
+    static start_menu::Raw last;
+    static int calls = 0;
+    const auto step = [](float v) { return std::lround(v * 4); };   // a quarter of the way is a change
+    if (r.up == last.up && r.down == last.down && r.left == last.left && r.right == last.right &&
+        step(r.dpad_x) == step(last.dpad_x) && step(r.dpad_y) == step(last.dpad_y)) return;
+    last = r;
+    fprintf(stderr, "[dpad] %s: up %d down %d left %d right %d, axes x %.2f y %.2f; %d change calls from iOS since the last line\n",
+            where, r.up, r.down, r.left, r.right, r.dpad_x, r.dpad_y, g_change_calls - calls);
+    calls = g_change_calls;
+}
+
 // Sends the controller's state to the game; without a controller, everything is released. Returns the buttons.
 // Xbox, PlayStation and MFi controllers all come as an extended gamepad, with the buttons by position.
 // Away from the game (active false) everything is released too: iOS does not say what is let go of meanwhile.
-static uint16_t SendPad(bool active) {
+// `raw`, if given, gets the reading for the start screen.
+static uint16_t SendPad(bool active, start_menu::Raw* raw = nullptr) {
     GCController* controller = CurrentController();
     GCExtendedGamepad* g = controller.extendedGamepad;
+    const start_menu::Raw r = ReadRaw(active ? g : nil);
+    if (raw) *raw = r;
     static __weak GCController* last;
     static uint32_t serial = 0;
     static bool fresh = true;              // no reading of this controller yet
@@ -165,7 +200,12 @@ static uint16_t SendPad(bool active) {
     }
     uint16_t buttons = 0;
     const auto add = [&buttons](GCControllerButtonInput* b, uint16_t bit) { if (b.isPressed) buttons |= bit; };
-    add(g.dpad.up, kUp); add(g.dpad.down, kDown); add(g.dpad.left, kLeft); add(g.dpad.right, kRight);
+    // A direction of the d-pad is its button or its axis, whichever says so.
+    const start_menu::Directions d = start_menu::dpad(r);
+    if (d.up) buttons |= kUp;
+    if (d.down) buttons |= kDown;
+    if (d.left) buttons |= kLeft;
+    if (d.right) buttons |= kRight;
     add(g.buttonA, kA); add(g.buttonB, kB); add(g.buttonX, kX); add(g.buttonY, kY);
     add(g.leftShoulder, kLB); add(g.rightShoulder, kRB);
     add(g.leftThumbstickButton, kLeftStick); add(g.rightThumbstickButton, kRightStick);
@@ -175,7 +215,8 @@ static uint16_t SendPad(bool active) {
     const uint8_t lt = FromRest(g.leftTrigger.value, rest[0], fresh), rt = FromRest(g.rightTrigger.value, rest[1], fresh);
     fresh = false;
     // The game's menus and walking only read the left stick, so the direction pad moves it as well.
-    const float dx = g.dpad.xAxis.value, dy = g.dpad.yAxis.value;
+    const float dx = r.dpad_x != 0 ? r.dpad_x : (float)d.right - (float)d.left;
+    const float dy = r.dpad_y != 0 ? r.dpad_y : (float)d.up - (float)d.down;
     const bool dpad = dx != 0 || dy != 0;
     hm_set_pad(true, buttons, lt, rt,
                Axis(dpad ? dx : g.leftThumbstick.xAxis.value), Axis(dpad ? dy : g.leftThumbstick.yAxis.value),
@@ -305,7 +346,22 @@ static NSString* LogTail() {
 
 #pragma mark - Screen
 
-@interface GameViewController : UIViewController
+// The start screen's controls are worked by this app's own reading of the controller. UIKit must neither move a
+// focus over them nor press them itself when a controller is used, so they cannot take the focus. Touch still works.
+@interface PlainButton : UIButton
+@end
+@implementation PlainButton
+- (BOOL)canBecomeFocused { return NO; }
+@end
+@interface PlainSwitch : UISwitch
+@end
+@implementation PlainSwitch
+- (BOOL)canBecomeFocused { return NO; }
+@end
+
+// GCEventViewController: with its controllerUserInteractionEnabled at NO (the default) the controller's presses do
+// not go through UIKit's events and responders at all, only to GameController, which this app reads.
+@interface GameViewController : GCEventViewController
 - (void)gameEnded:(int32_t)code;
 - (void)setActive:(bool)active;
 @end
@@ -332,6 +388,7 @@ static void* GameThread(void*) {
     UISwitch* _vibrationSwitch;
     UILabel* _status;
     int _selected;                         // with the pad: 0 the button, 1 skip intro videos, 2 the vibration switch
+    start_menu::Menu _pad;                 // moves _selected, from the controller as read on every frame
     NSString* _exe;
     UILabel* _note;
     GCController* _controller;
@@ -352,6 +409,13 @@ static void* GameThread(void*) {
     [super viewDidLoad];
     g_controller = self;
     self.view.backgroundColor = UIColor.blackColor;
+    self.controllerUserInteractionEnabled = NO;
+    // The same wish in the newer form: controller events for this view go to GameController only.
+    if (@available(iOS 18.0, *)) {
+        GCEventInteraction* events = [[GCEventInteraction alloc] init];
+        events.handledEventTypes = GCUIEventTypeGamepad;
+        [self.view addInteraction:events];
+    }
 
     _game = [[GameView alloc] initWithFrame:self.view.bounds];
     _game.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
@@ -373,7 +437,7 @@ static void* GameThread(void*) {
     _text.textColor = [UIColor colorWithWhite:0.85 alpha:1];
     _text.numberOfLines = 0;
     [_text setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisVertical];
-    _button = [UIButton buttonWithType:UIButtonTypeSystem];
+    _button = [PlainButton buttonWithType:UIButtonTypeSystem];
     _button.titleLabel.font = [UIFont systemFontOfSize:22 weight:UIFontWeightSemibold];
     _button.layer.cornerRadius = 10;
     [_button.heightAnchor constraintEqualToConstant:48].active = YES;
@@ -384,7 +448,7 @@ static void* GameThread(void*) {
         label.text = name;
         label.font = [UIFont systemFontOfSize:18];
         label.textColor = UIColor.whiteColor;
-        *control = [[UISwitch alloc] init];
+        *control = [[PlainSwitch alloc] init];
         (*control).on = [NSUserDefaults.standardUserDefaults boolForKey:key];
         [*control addTarget:self action:changed forControlEvents:UIControlEventValueChanged];
         UIStackView* r = [[UIStackView alloc] initWithArrangedSubviews:@[ label, *control ]];
@@ -437,7 +501,7 @@ static void* GameThread(void*) {
     [nc addObserver:self selector:@selector(controllersChanged) name:GCControllerDidBecomeCurrentNotification object:nil];
     [self check];
     [self controllersChanged];
-    CADisplayLink* link = [CADisplayLink displayLinkWithTarget:self selector:@selector(rumble)];
+    CADisplayLink* link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick)];
     link.preferredFrameRateRange = CAFrameRateRangeMake(60, 60, 60);
     [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
 }
@@ -557,22 +621,29 @@ static void* GameThread(void*) {
     _menu.hidden = NO;
 }
 
+// Reads the controller at once, outside the frame's reading: when it goes away or the app is left, everything that
+// was held is released.
 - (void)padChanged {
-    const uint16_t before = _buttons;
     _buttons = SendPad(_active);
-    if (_started) return;
-    // The start screen: up and down select, A chooses, Start (or a lone menu button) is the main button.
-    const uint16_t pressed = _buttons & ~before;
-    const int last = _vibrationRow.hidden ? 1 : 2;
-    if (pressed & kDown) _selected = std::min(_selected + 1, last);
-    if (pressed & kUp) _selected = std::max(_selected - 1, 0);
-    [self showSelection];
-    if ((pressed & (kStart | kBack)) || ((pressed & kA) && _selected == 0)) {
+}
+
+// The start screen, from one reading of the controller: up and down select (d-pad or left stick), A chooses, left and
+// right flip a switch, Start (or a lone menu button) is the main button.
+- (void)startScreen:(const start_menu::Raw&)raw {
+    const start_menu::Result r = _pad.poll(raw, _vibrationRow.hidden ? 2 : 3);
+    const bool other = r.selected != _selected;
+    _selected = r.selected;
+    if (r.what[0])
+        fprintf(stderr, "[start] %s, row %d (d-pad %d%d%d%d axes %.2f %.2f, stick %.2f %.2f, A %d, menu %d%d)\n", r.what, r.selected,
+                raw.up, raw.down, raw.left, raw.right, raw.dpad_x, raw.dpad_y, raw.stick_x, raw.stick_y, raw.a, raw.start, raw.back);
+    if (other) [self showSelection];
+    if (r.main) {
         [self pressButton];
-    } else if (_selected != 0 && (pressed & (kA | kLeft | kRight))) {
-        UISwitch* s = _selected == 1 ? _skipSwitch : _vibrationSwitch;
+    } else if (r.chosen > 0 || r.side > 0) {
+        const int row = r.chosen > 0 ? r.chosen : r.side;
+        UISwitch* s = row == 1 ? _skipSwitch : _vibrationSwitch;
         [s setOn:!s.on animated:YES];
-        if (_selected == 1) [self skipChanged]; else [self vibrationChanged];
+        if (row == 1) [self skipChanged]; else [self vibrationChanged];
     }
 }
 
@@ -590,8 +661,8 @@ static void* GameThread(void*) {
 - (void)controllersChanged {
     for (GCController* c in GCController.controllers) {
         if (!c.extendedGamepad) continue;
-        __weak GameViewController* weak = self;
-        c.extendedGamepad.valueChangedHandler = ^(GCExtendedGamepad*, GCControllerElement*) { [weak padChanged]; };
+        // Nothing is taken from these calls: they can be missing. The controller is read on every frame, in `tick`.
+        c.extendedGamepad.valueChangedHandler = ^(GCExtendedGamepad*, GCControllerElement*) { g_change_calls++; };
         // Home, Share and Menu belong to the game while it runs, where iOS allows it.
         for (GCControllerButtonInput* b in c.physicalInputProfile.allButtons)
             b.preferredSystemGestureState = GCSystemGestureStateDisabled;
@@ -599,18 +670,26 @@ static void* GameThread(void*) {
     GCController* now = CurrentController();
     if (now != _controller) {
         _controller = now;
+        _pad.reset();                      // what is held on another controller is no press
         fprintf(stderr, "[pad] %s\n", now ? (now.vendorName ?: @"controller").UTF8String : "none");
     }
     _status.text = now ? [NSString stringWithFormat:@"Controller: %@", now.vendorName ?: @"connected"]
                        : @"No controller connected. The game needs one.";
+    [self showSelection];
     [self updatePause];
     [self padChanged];                     // releases everything that was held when a controller goes away
 }
 
 // Runs 60 times a second: reads the controller, and follows what the game last asked of the pad's motors.
-- (void)rumble {
-    if (!_started || _ended) return;
-    if (_active) _buttons = SendPad(true);  // also here: not only when iOS says that something changed
+- (void)tick {
+    if (_ended) return;
+    start_menu::Raw raw;
+    _buttons = SendPad(_active, &raw);     // read here, on the start screen too: never taken from iOS's change calls
+    LogDpad(raw, _started ? "game" : "start screen");
+    if (!_started) {
+        if (_active && _controller) [self startScreen:raw];
+        return;
+    }
     uint16_t low = 0, high = 0;
     if (_active && _controller && _vibrationSwitch.on) hm_get_rumble(&low, &high);
     [_vibration setLow:low / 65535.0f high:high / 65535.0f];
@@ -624,6 +703,7 @@ static void* GameThread(void*) {
 
 - (void)setActive:(bool)active {
     _active = active;
+    _pad.reset();                          // what was pressed while away is no press
     if (!active) [_vibration stop];
     [self updatePause];
     if (!active) {
