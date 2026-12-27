@@ -17,7 +17,7 @@ It is built on [OpenGMK](https://github.com/OpenGMK/OpenGMK), an open source rew
 |---|---|---|
 | 0.1 | [Releases](https://github.com/aadesousa/hm-player-ios/releases), pre-release | Yes: the tutorial and the first level |
 | 0.2 | [Releases](https://github.com/aadesousa/hm-player-ios/releases), pre-release | No |
-| 0.3 | **None yet.** It is the source code in this repository. Build it yourself, see [Building it yourself](#building-it-yourself) | No |
+| 0.3 | [Releases](https://github.com/aadesousa/hm-player-ios/releases), pre-release | No |
 
 This page describes version 0.3. Where 0.1 or 0.2 differ, it says so. If a newer version gives you trouble, 0.1 is
 the one that has been played on a phone.
@@ -35,8 +35,8 @@ the one that has been played on a phone.
 
 ## Installing
 
-1. Download `HM-Player.ipa` from [Releases](https://github.com/aadesousa/hm-player-ios/releases) (0.1 or 0.2), or
-   build 0.3 yourself.
+1. Download `HM-Player.ipa` from [Releases](https://github.com/aadesousa/hm-player-ios/releases) (0.1, 0.2 or 0.3), or
+   build it yourself.
 2. Install it with your sideloading app. The IPA is unsigned, so that app signs it with your Apple ID. With a free Apple
    ID it stops opening after 7 days until you refresh it.
 3. Open HM Player once, so that its folder appears.
